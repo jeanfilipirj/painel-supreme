@@ -311,6 +311,12 @@
             <button id="logsTabButton" class="btn-create" style="display:none;" onclick="showTab('logs')">LOGS</button>
         </div>
         <div id="usersTab">
+        <section id="globalControl" class="controls" hidden style="display:none;align-items:center;">
+            <strong id="globalState" role="status">Consultando controle geral…</strong>
+            <button id="globalToggle" class="btn-create" onclick="toggleGlobal()" disabled>
+                CONTROLE GERAL
+            </button>
+        </section>
         <div class="controls">
 
             <input
@@ -407,6 +413,9 @@
             "https://fp-autoclick-default-rtdb.firebaseio.com/usuarios";
 
         const databaseRoot = dbURL.slice(0, dbURL.lastIndexOf('/'));
+        const globalURL = `${databaseRoot}/controle_auto.json`;
+        let globalEnabled = null;
+        let globalUpdating = false;
         const logsURL = `${databaseRoot}/logs`;
         let currentAdminName = "";
         let currentUserRole = "";
@@ -457,6 +466,11 @@
             document.getElementById("logsTabButton").style.display =
                 currentUserRole === "SUPERADMIN" ? "inline-block" : "none";
             showTab('users');
+            if (currentUserRole === "SUPERADMIN") {
+                document.getElementById("globalControl").hidden = false;
+                document.getElementById("globalControl").style.display = "flex";
+                loadGlobal();
+            }
             loadUsers();
 
             if (!loadInterval) {
@@ -645,6 +659,72 @@
         }
 
 
+        async function loadGlobal() {
+            try {
+                const res = await fetch(globalURL, {cache: "no-store"});
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                globalEnabled = (await res.json()) !== false;
+                document.getElementById("globalState").textContent =
+                    globalEnabled ? "Auto liberado para todos" : "Auto pausado para todos";
+                const botao = document.getElementById("globalToggle");
+                botao.textContent = globalEnabled ? "PAUSAR TODOS" : "LIBERAR TODOS";
+                botao.disabled = false;
+            } catch (erro) {
+                globalEnabled = null;
+                document.getElementById("globalToggle").disabled = true;
+                document.getElementById("globalState").textContent =
+                    `Controle geral indisponível (${erro.message})`;
+            }
+        }
+
+        async function toggleGlobal() {
+            if (currentUserRole !== "SUPERADMIN" || globalEnabled === null || globalUpdating) return;
+            const habilitar = !globalEnabled;
+            const mensagem = habilitar
+                ? "Liberar o auto para as contas com acesso ativo?"
+                : "Pausar o auto de todos os clientes atualizados?";
+            if (!confirm(mensagem)) return;
+
+            globalUpdating = true;
+            document.getElementById("globalToggle").disabled = true;
+            try {
+                const res = await fetch(globalURL, {
+                    method: "PUT",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify(habilitar)
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            } catch (erro) {
+                alert(`Erro ao salvar o controle geral (${erro.message}).`);
+            } finally {
+                await loadGlobal();
+                globalUpdating = false;
+            }
+        }
+
+        async function atualizarLicenca(id, alteracao) {
+            try {
+                const res = await fetch(`${dbURL}/${encodeURIComponent(id)}.json`, {
+                    method: "PATCH",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify(alteracao)
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                await loadUsers();
+            } catch (erro) {
+                alert(`Não foi possível atualizar a licença (${erro.message}).`);
+            }
+        }
+
+        async function toggleUser(id) {
+            if (currentUserRole !== "ADMIN" && currentUserRole !== "SUPERADMIN") return;
+            const user = usersData[id];
+            if (!user) return;
+            const desativar = user.disabled !== true;
+            if (!confirm(`${desativar ? "Desativar" : "Reativar"} o acesso de ${id}?`)) return;
+            await atualizarLicenca(id, {disabled: desativar});
+        }
+
         async function loadUsers() {
 
             try {
@@ -761,6 +841,12 @@
                 if (currentUserRole === "ADMIN" || currentUserRole === "SUPERADMIN") {
 
                     botoesAcao += `
+                        <button
+                            style="background:${user.disabled === true ? "#16704c" : "#a83b54"};color:white;"
+                            onclick="toggleUser('${escapeHTML(escapeJS(id))}')"
+                        >
+                            ${user.disabled === true ? "Ativar" : "Desativar"}
+                        </button>
 
                         <button
                             style="background:orange;color:black;"
@@ -821,7 +907,8 @@
 
                 list.innerHTML += `
 
-                    <tr data-nick="${escapeHTML(id.toLowerCase())}">
+                    <tr data-nick="${escapeHTML(id.toLowerCase())}"
+                        data-paused="${user.disabled === true}">
 
                         <td>
                             <b>
@@ -848,13 +935,13 @@
 
                         <td
                             class="${
-                                isOnline
+                                isOnline && user.disabled !== true
                                     ? "status-on"
                                     : "status-off"
                             }"
                         >
                             ${
-                                isOnline
+                                user.disabled === true ? "PAUSADO" : isOnline
                                     ? "● ONLINE"
                                     : "○ OFFLINE"
                             }
@@ -1147,6 +1234,12 @@
                     const offlineCell =
                         row.children[4];
 
+
+                    if (row.dataset.paused === "true") {
+                        statusCell.className = "status-off";
+                        statusCell.textContent = "PAUSADO";
+                        return;
+                    }
 
                     if (isOnline) {
 
@@ -1477,59 +1570,16 @@
 
 
         async function editDays(id) {
-
-            const d =
-                prompt(
-                    "Adicionar quantos dias a partir de agora?"
-                );
-
-
-            if (!d) {
+            const entrada = prompt("Dias a partir de agora (0 vence agora, 999 = permanente):");
+            if (entrada === null || entrada.trim() === "") return;
+            const dias = Number(entrada);
+            if (!Number.isFinite(dias) || dias < 0) {
+                alert("Digite uma quantidade de dias válida.");
                 return;
             }
-
-
-            const dias =
-                Number(d);
-
-
-            if (
-                isNaN(dias) ||
-                dias <= 0
-            ) {
-
-                alert(
-                    "Digite uma quantidade de dias válida."
-                );
-
-                return;
-
-            }
-
-
-            const exp =
-                dias >= 999
-                    ? "PERMANENTE"
-                    : Date.now() +
-                      (
-                          dias *
-                          86400000
-                      );
-
-
-            await fetch(
-                `${dbURL}/${encodeURIComponent(id)}.json`,
-                {
-                    method: "PATCH",
-                    body: JSON.stringify({
-                        expires: exp
-                    })
-                }
-            );
-
-
-            loadUsers();
-
+            if (dias === 0 && !confirm(`Vencer agora a licença de ${id}?`)) return;
+            const expires = dias >= 999 ? "PERMANENTE" : Math.floor(Date.now() + dias * 86400000);
+            await atualizarLicenca(id, {expires});
         }
 
 
